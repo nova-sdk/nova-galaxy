@@ -12,6 +12,12 @@ from .tool import stop_all_tools_in_store
 
 _global_connections: List = []
 
+# Bioblend retries GET requests, but defaults to a single attempt.
+# We see intermittent request failures, so some general retry logic
+# should improve stability.
+DEFAULT_MAX_GET_ATTEMPTS = 5
+DEFAULT_GET_RETRY_DELAY = 3.0
+
 
 def global_cleanup(*args: Any, **kwargs: Any) -> None:
     """Stop all tools in all data stores."""
@@ -147,6 +153,8 @@ class Connection:
         self,
         galaxy_url: str,
         galaxy_key: str,
+        max_get_attempts: int = DEFAULT_MAX_GET_ATTEMPTS,
+        get_retry_delay: float = DEFAULT_GET_RETRY_DELAY,
     ) -> None:
         """
         Initializes the Connection instance with the provided URL and API key.
@@ -154,6 +162,8 @@ class Connection:
         Args:
             galaxy_url str: URL of the Galaxy instance.
             galaxy_key str: API key for the Galaxy instance.
+            max_get_attempts int: How many times to attempt a GET request before giving up.
+            get_retry_delay float: Seconds to wait between attempts at a GET request.
         """
         # Check for redirects on the URL and follow them to the final Galaxy URL.
         response = head(galaxy_url, allow_redirects=True)
@@ -163,6 +173,8 @@ class Connection:
 
         self.galaxy_url = new_galaxy_url
         self.galaxy_api_key = galaxy_key
+        self.max_get_attempts = max_get_attempts
+        self.get_retry_delay = get_retry_delay
         self.galaxy_instance: galaxy.GalaxyInstance
 
     def _init_galaxy_instance(self) -> None:
@@ -171,6 +183,8 @@ class Connection:
         if not isinstance(self.galaxy_url, str):
             raise ValueError("Galaxy URL must be a string")
         self.galaxy_instance = galaxy.GalaxyInstance(url=self.galaxy_url, key=self.galaxy_api_key)
+        self.galaxy_instance.max_get_attempts = self.max_get_attempts
+        self.galaxy_instance.get_retry_delay = self.get_retry_delay
         self.galaxy_instance.config.get_version()
 
     def connect(self) -> ConnectionHelper:
