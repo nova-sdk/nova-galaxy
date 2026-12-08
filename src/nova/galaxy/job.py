@@ -32,6 +32,9 @@ TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 TRANSIENT_ERROR_GRACE_PERIOD = 120.0
 TRANSIENT_ERROR_RETRY_INTERVAL = 5.0
 
+# How long to wait for an interactive tool endpoint to answer.
+URL_CHECK_TIMEOUT = 5.0
+
 
 def is_transient_error(error: BaseException) -> bool:
     """Whether an error means Galaxy was briefly unreachable."""
@@ -113,6 +116,7 @@ class Job:
         self.galaxy_instance = self.store.nova_connection.galaxy_instance
         self.status = JobStatus()
         self.url: Optional[str] = None
+        self.url_failure_reason: Optional[str] = None
         self.thread: Optional[Thread] = None
         self.transient_error_grace_period = TRANSIENT_ERROR_GRACE_PERIOD
         self.transient_error_retry_interval = TRANSIENT_ERROR_RETRY_INTERVAL
@@ -180,7 +184,8 @@ class Job:
         # if status is false, the job has been in a terminal state already, indicating an error somewhere in execution.
         if status:
             raise Exception(
-                "Unable to fetch the URL for interactive tool. This could be due to needing to pull the docker image. "
+                f"Unable to fetch the URL for interactive tool after {max_tries} attempts: "
+                f"{self.url_failure_reason}. This could be due to needing to pull the docker image. "
                 "Try again with a larger 'max_tries' value."
             )
         else:
@@ -369,6 +374,7 @@ class Job:
         if self.url:
             return self.url
         timer = max_tries
+        self.url_failure_reason = "no entry point was reported for this job"
         while timer > 0:
             if self.get_state().state == WorkState.ERROR:
                 reason = self.status.details.get("message", "")
@@ -385,16 +391,22 @@ class Job:
 
                         if not check_url:
                             self.url = url
+                            self.url_failure_reason = None
                             return url
 
                         try:
-                            response = self.galaxy_instance.make_get_request(url, timeout=0.1)
+                            response = self.galaxy_instance.make_get_request(url, timeout=URL_CHECK_TIMEOUT)
                             if response.status_code == 200:
                                 self.url = url
+                                self.url_failure_reason = None
                                 return url
+                            self.url_failure_reason = f"the tool endpoint {url} returned status {response.status_code}"
                         except Timeout:
-                            pass
-            except Exception:
+                            self.url_failure_reason = (
+                                f"the tool endpoint {url} did not answer within {URL_CHECK_TIMEOUT} seconds"
+                            )
+            except Exception as error:
+                self.url_failure_reason = f"the entry point request failed ({error})"
                 continue
             finally:
                 timer -= 1
