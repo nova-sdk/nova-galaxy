@@ -1,5 +1,5 @@
 ### Nova Galaxy 1.0.1
-- Adding retry logic to bioblend requests to improve request success rate when transient network issues are encountered (thanks to John Duggan). [Pull request xx](xxx)
+- Adding retry logic to bioblend requests to improve request success rate when transient network issues are encountered (thanks to John Duggan). [Pull request 70](https://github.com/nova-sdk/nova-galaxy/pull/70)
 
 ### Nova Galaxy 1.0.0
 - v1.0.0 created to commit to a stable API going forward.
