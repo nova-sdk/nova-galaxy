@@ -1,12 +1,13 @@
 """Tests for tools."""
 
+import logging
 import time
 
 from bioblend.galaxy import GalaxyInstance
 from bioblend.galaxy.datasets import DatasetClient
 from nova.common.job import WorkState
 
-from nova.galaxy.connection import Connection
+from nova.galaxy.connection import Connection, ConnectionHelper
 from nova.galaxy.dataset import Dataset
 from nova.galaxy.parameters import Parameters
 from nova.galaxy.tool import Tool
@@ -16,6 +17,8 @@ TEST_INT_TOOL_ID = "interactive_tool_jupyter_notebook"
 # If test fails, these files may be moved or no longer exists.
 REMOTE_FILE_PATH = "/HFIR/CG3/shared/Cycle509/IntermediateConfigNiQ_RC509.txt"
 REMOTE_FILE_PATH_2 = "/HFIR/CG3/shared/Cycle509/Long6AConfigURBj_RC509.txt"
+
+logger = logging.getLogger(__name__)
 
 
 def test_run_tool(nova_instance: Connection) -> None:
@@ -70,18 +73,37 @@ def test_run_tool_interactive(nova_instance: Connection, galaxy_instance: Galaxy
         raise Exception("Did not find interactive tool while testing.")
 
 
-def test_status(nova_instance: Connection) -> None:
+def _prep_status_test(connection: ConnectionHelper) -> Tool:
+    store = connection.get_data_store(name="nova_galaxy_testing")
+    # store.mark_for_cleanup()
+    test_tool = Tool(TEST_INT_TOOL_ID)
+    params = Parameters()
+    state = test_tool.get_status()
+    assert state == WorkState.NOT_STARTED
+    test_tool.run_interactive(data_store=store, params=params, check_url=False)
+    time.sleep(4)
+    state = test_tool.get_status()
+    assert state == WorkState.RUNNING
+
+    return test_tool
+
+
+def test_cancel_status(nova_instance: Connection) -> None:
     with nova_instance.connect() as connection:
-        store = connection.get_data_store(name="nova_galaxy_testing")
-        # store.mark_for_cleanup()
-        test_tool = Tool(TEST_INT_TOOL_ID)
-        params = Parameters()
+        test_tool = _prep_status_test(connection)
+
+        test_tool.cancel()
         state = test_tool.get_status()
-        assert state == WorkState.NOT_STARTED
-        test_tool.run_interactive(data_store=store, params=params, check_url=False)
-        time.sleep(4)
+        assert state == WorkState.CANCELING
+        test_tool.wait_for_results()
         state = test_tool.get_status()
-        assert state == WorkState.RUNNING
+        assert state == WorkState.CANCELED
+
+
+def test_stop_status(nova_instance: Connection) -> None:
+    with nova_instance.connect() as connection:
+        test_tool = _prep_status_test(connection)
+
         test_tool.stop()
         state = test_tool.get_status()
         assert state == WorkState.STOPPING
