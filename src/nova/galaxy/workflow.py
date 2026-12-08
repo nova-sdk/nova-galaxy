@@ -80,6 +80,7 @@ class Invocation:
             "queued": WorkState.QUEUED,
             "running": WorkState.RUNNING,
             "ok": WorkState.FINISHED,
+            "completed": WorkState.FINISHED,
             "error": WorkState.ERROR,
             "paused": WorkState.QUEUED,
             "canceled": WorkState.CANCELED,
