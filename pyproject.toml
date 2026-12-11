@@ -1,6 +1,6 @@
 [project]
 name = "nova-galaxy"
-version = "1.0.0"
+version = "1.0.1"
 description = "Utilties for accessing the ORNL Galaxy instance"
 authors = [
     { name = "Greg Watson", email = "watsongr@ornl.gov" },

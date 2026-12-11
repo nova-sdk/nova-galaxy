@@ -1,4 +1,8 @@
-## Nova Galaxy 1.0.0
+### Nova Galaxy 1.0.1
+- Adding retry logic to bioblend requests to improve request success rate when transient network issues are encountered (thanks to John Duggan). [Pull request 70](https://github.com/nova-sdk/nova-galaxy/pull/70)
+
+### Nova Galaxy 1.0.0
+- v1.0.0 created to commit to a stable API going forward.
 
 ### Nova Galaxy 0.11.7
 - Fixes an issue where calling `Dataset.download` after calling `Dataset.upload` on a remote file would result in an error (thanks to John Duggan). [Pull request 64](https://github.com/nova-sdk/nova-galaxy/pull/64)

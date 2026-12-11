@@ -166,3 +166,6 @@ cython_debug/
 junit.xml
 
 .pixi
+
+# Ignore pytest byproduct
+IntermediateConfig*.txt

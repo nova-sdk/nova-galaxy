@@ -1,12 +1,15 @@
 """Internal job related classes and functions."""
 
+import logging
 import time
 from datetime import datetime, timezone
 from threading import Lock, Thread
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
+from bioblend import ConnectionError as BioblendConnectionError
 from bioblend import galaxy
 from bioblend.galaxy.datasets import DatasetClient
+from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout
 
 if TYPE_CHECKING:
@@ -17,7 +20,29 @@ from .dataset import Dataset, DatasetCollection
 from .outputs import Outputs
 from .parameters import Parameters
 
+logger = logging.getLogger(__name__)
+
 REGISTER_NEUTRON_DATA_TOOL = "neutrons_register"
+
+# HTTP statuses that mean Galaxy is briefly unavailable.
+TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+# How long Galaxy may stay unreachable before a transient failure is treated as a real
+# error, and how long to wait between attempts, in seconds.
+TRANSIENT_ERROR_GRACE_PERIOD = 120.0
+TRANSIENT_ERROR_RETRY_INTERVAL = 5.0
+
+# How long to wait for an interactive tool endpoint to answer.
+URL_CHECK_TIMEOUT = 5.0
+
+
+def is_transient_error(error: BaseException) -> bool:
+    """Whether an error means Galaxy was briefly unreachable."""
+    if isinstance(error, (RequestsConnectionError, Timeout)):
+        return True
+    if isinstance(error, BioblendConnectionError):
+        return error.status_code is None or error.status_code in TRANSIENT_HTTP_STATUS_CODES
+    return False
 
 
 def get_job_details(state: WorkState, job: Dict[str, Any]) -> Dict[str, Any]:
@@ -91,7 +116,28 @@ class Job:
         self.galaxy_instance = self.store.nova_connection.galaxy_instance
         self.status = JobStatus()
         self.url: Optional[str] = None
+        self.url_failure_reason: Optional[str] = None
         self.thread: Optional[Thread] = None
+        self.transient_error_grace_period = TRANSIENT_ERROR_GRACE_PERIOD
+        self.transient_error_retry_interval = TRANSIENT_ERROR_RETRY_INTERVAL
+
+    def _call_with_retries(self, operation: Callable[[], Any], description: str) -> Any:
+        """Call ``operation``, retrying for as long as Galaxy is only transiently unreachable."""
+        unreachable_since: Optional[float] = None
+        while True:
+            try:
+                return operation()
+            except Exception as error:
+                if not is_transient_error(error):
+                    raise
+                now = time.monotonic()
+                if unreachable_since is None:
+                    unreachable_since = now
+                elif now - unreachable_since >= self.transient_error_grace_period:
+                    logger.error("Giving up %s: Galaxy unreachable for too long (%s).", description, error)
+                    raise
+                logger.warning("Retrying %s after a transient Galaxy error (%s).", description, error)
+                time.sleep(self.transient_error_retry_interval)
 
     def _run_and_wait(self, params: Optional[Parameters]) -> None:
         """Runs tools and waits for result."""
@@ -104,7 +150,9 @@ class Job:
                 self.status.state = WorkState.CANCELED
                 return
             self.status.state = WorkState.ERROR
-            self.status.details = {"message": str(e)}
+            transient = is_transient_error(e)
+            message = f"Could not reach Galaxy while running tool {self.tool}: {e}" if transient else str(e)
+            self.status.details = {"message": message, "transient": transient}
             return
 
         self.status.state = WorkState.FINISHED
@@ -136,7 +184,8 @@ class Job:
         # if status is false, the job has been in a terminal state already, indicating an error somewhere in execution.
         if status:
             raise Exception(
-                "Unable to fetch the URL for interactive tool. This could be due to needing to pull the docker image. "
+                f"Unable to fetch the URL for interactive tool after {max_tries} attempts: "
+                f"{self.url_failure_reason}. This could be due to needing to pull the docker image. "
                 "Try again with a larger 'max_tries' value."
             )
         else:
@@ -275,7 +324,10 @@ class Job:
 
     def wait_for_results(self, timeout: float = 1200000) -> None:
         """Wait for job to finish."""
-        self.galaxy_instance.jobs.wait_for_job(self.id, maxwait=timeout, check=True)
+        self._call_with_retries(
+            lambda: self.galaxy_instance.jobs.wait_for_job(self.id, maxwait=timeout, check=True),
+            f"waiting for job {self.id}",
+        )
 
     def get_state(self) -> JobStatus:
         """Returns current state of job."""
@@ -322,9 +374,11 @@ class Job:
         if self.url:
             return self.url
         timer = max_tries
+        self.url_failure_reason = "no entry point was reported for this job"
         while timer > 0:
             if self.get_state().state == WorkState.ERROR:
-                raise Exception("Could not fetch URL due to Tool Error.")
+                reason = self.status.details.get("message", "")
+                raise Exception(f"Could not fetch URL due to Tool Error. {reason}".rstrip())
             if timer < max_tries:
                 time.sleep(1)
             try:
@@ -337,16 +391,22 @@ class Job:
 
                         if not check_url:
                             self.url = url
+                            self.url_failure_reason = None
                             return url
 
                         try:
-                            response = self.galaxy_instance.make_get_request(url, timeout=0.1)
+                            response = self.galaxy_instance.make_get_request(url, timeout=URL_CHECK_TIMEOUT)
                             if response.status_code == 200:
                                 self.url = url
+                                self.url_failure_reason = None
                                 return url
+                            self.url_failure_reason = f"the tool endpoint {url} returned status {response.status_code}"
                         except Timeout:
-                            pass
-            except Exception:
+                            self.url_failure_reason = (
+                                f"the tool endpoint {url} did not answer within {URL_CHECK_TIMEOUT} seconds"
+                            )
+            except Exception as error:
+                self.url_failure_reason = f"the entry point request failed ({error})"
                 continue
             finally:
                 timer -= 1
